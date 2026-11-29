@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { useSimStore } from '../../store/useSimStore';
+import { seoulDistricts } from '../../data/seoulDistricts';
 import { calculateAnnualHoldingTax, calculateAcquisitionTax, calculateCapitalGainsTax } from '../../engine/taxEngine';
-import { calculateHSI, calculateMortgagePayment, getHsiLevel } from '../../engine/stressEngine';
+import { calculateHSI, calculateMortgagePayment, findCriticalBaseRate } from '../../engine/stressEngine';
 import { formatManWon, formatManWonCompact, formatPercent } from '../../utils/formatters';
 import { getHsiColor, getHsiLabel } from '../../utils/colorScale';
 import {
@@ -18,25 +19,36 @@ import {
   TrendingUp,
   AlertTriangle,
   CheckCircle2,
-  Sliders,
-  RotateCcw,
   Landmark,
   Wallet,
   ArrowUpRight,
   ArrowDownRight,
-  Minus
+  Gauge
 } from 'lucide-react';
 
 export default function TaxComparisonTab() {
-  const { params } = useSimStore();
+  const { params, selectedDistrict } = useSimStore();
 
   // Y축 최대값 제어 (수동 조절 옵션)
-  const [taxYMax, setTaxYMax] = useState<number>(0); // 0이면 자동(Auto)
-  const [costYMax, setCostYMax] = useState<number>(0); // 0이면 자동(Auto)
+  const [taxYMax, setTaxYMax] = useState<number>(0);
+  const [costYMax, setCostYMax] = useState<number>(0);
 
   // 거래세(취득세 & 양도소득세) 시뮬레이션 상태
   const [showTransactionTax, setShowTransactionTax] = useState(false);
+  const [acqPriceManual, setAcqPriceManual] = useState(false);
   const [acquisitionPriceInput, setAcquisitionPriceInput] = useState<number>(Math.round(params.propertyPrice * 0.65));
+
+  const activeDistrict = useMemo(
+    () => seoulDistricts.find((d) => d.id === selectedDistrict) || seoulDistricts[0],
+    [selectedDistrict]
+  );
+
+  // 매매가 변경 시 수동 입력 전이라면 취득가액(65%) 자동 연동
+  useEffect(() => {
+    if (!acqPriceManual) {
+      setAcquisitionPriceInput(Math.round(params.propertyPrice * 0.65));
+    }
+  }, [params.propertyPrice, acqPriceManual]);
 
   // 2026 현행 기준 상수 파라미터
   const BASELINE_2026 = useMemo(() => ({
@@ -51,7 +63,7 @@ export default function TaxComparisonTab() {
     const scenarios = [
       { id: '1home', label: '1주택자 (실거주 기준)', shortLabel: '1주택자', homes: 1, desc: '1세대 1주택 단독명의 / 실거주 목적' },
       { id: '2home', label: '2주택자 (일시적/다주택)', shortLabel: '2주택자', homes: 2, desc: '2주택 보유 / 일반 세율 적용' },
-      { id: '3home', label: '3주택 이상 (갭투자/임대)', shortLabel: '3주택 이상', homes: 3, desc: '다주택 레버리지 보유 / 중과세율 적용' }
+      { id: '3home', label: '3주택 이상 (갭투자/임대)', shortLabel: '3주택 이상', homes: 3, desc: '다주택 레버리지 보유 / 중과세율 대상' }
     ];
 
     return scenarios.map(sc => {
@@ -73,9 +85,22 @@ export default function TaxComparisonTab() {
       );
 
       const annualMortgage = calculateMortgagePayment(params.mortgagePrincipal, params.baseRate + 1.5, params.mortgageYears);
-      const rentalIncomePerExtraHome = (params.propertyPrice * 0.5 * (params.conversionRate / 100));
+      const rentalIncomePerExtraHome = params.propertyPrice * 0.5 * (params.conversionRate / 100);
       const rentalIncome = sc.homes > 1 ? Math.round(rentalIncomePerExtraHome * (sc.homes - 1)) : 0;
-      const hsiResult = calculateHSI(holdingTax.totalAnnual, annualMortgage, rentalIncome, params.annualIncome);
+      const hsiResult = calculateHSI(holdingTax.totalAnnual, annualMortgage, rentalIncome, params.annualIncome, {
+        propertyTax: holdingTax.propertyTax.totalPropertyTax * sc.homes,
+        comprehensiveTax: holdingTax.comprehensiveTax.totalComprehensiveTax
+      });
+
+      // 임계 기준금리 (HSI 70% 위험선 돌파 BOK 기준금리 역산)
+      const criticalRate70 = findCriticalBaseRate(
+        holdingTax.totalAnnual,
+        params.mortgagePrincipal,
+        params.mortgageYears,
+        rentalIncome,
+        params.annualIncome,
+        0.70
+      );
 
       // 2. 2026 현행 기준 계산
       const baseHoldingTax = calculateAnnualHoldingTax(
@@ -91,9 +116,12 @@ export default function TaxComparisonTab() {
         }
       );
       const baseAnnualMortgage = calculateMortgagePayment(params.mortgagePrincipal, BASELINE_2026.baseRate + 1.5, params.mortgageYears);
-      const baseRentalIncomePerExtra = (params.propertyPrice * 0.5 * (BASELINE_2026.conversionRate / 100));
+      const baseRentalIncomePerExtra = params.propertyPrice * 0.5 * (BASELINE_2026.conversionRate / 100);
       const baseRentalIncome = sc.homes > 1 ? Math.round(baseRentalIncomePerExtra * (sc.homes - 1)) : 0;
-      const baseHsiResult = calculateHSI(baseHoldingTax.totalAnnual, baseAnnualMortgage, baseRentalIncome, params.annualIncome);
+      const baseHsiResult = calculateHSI(baseHoldingTax.totalAnnual, baseAnnualMortgage, baseRentalIncome, params.annualIncome, {
+        propertyTax: baseHoldingTax.propertyTax.totalPropertyTax * sc.homes,
+        comprehensiveTax: baseHoldingTax.comprehensiveTax.totalComprehensiveTax
+      });
 
       return {
         ...sc,
@@ -103,6 +131,7 @@ export default function TaxComparisonTab() {
         annualMortgage,
         rentalIncome,
         hsiResult,
+        criticalRate70,
         baseHoldingTax,
         baseAnnualMortgage,
         baseRentalIncome,
@@ -125,8 +154,8 @@ export default function TaxComparisonTab() {
 
   // 차트 B 데이터: 연간 총 현금흐름 & 순보유비용
   const costChartData = comparisonData.map(d => {
-    const currentNet = Math.max(0, d.hsiResult.totalAnnualCost - d.hsiResult.annualRentalIncome);
-    const baseNet = Math.max(0, d.baseHsiResult.totalAnnualCost - d.baseHsiResult.annualRentalIncome);
+    const currentNet = d.hsiResult.netAnnualCost;
+    const baseNet = d.baseHsiResult.netAnnualCost;
     return {
       name: d.shortLabel,
       '현재 순보유비용': Math.round(currentNet),
@@ -139,21 +168,24 @@ export default function TaxComparisonTab() {
     };
   });
 
-  const stressPoints = [100000, 150000, 250000, 350000, 500000].map(price => {
-    const offPrice = price * 0.69;
-    const t1 = calculateAnnualHoldingTax(offPrice, offPrice, 1, params.ownerAge, params.holdingYears, params);
-    const t3 = calculateAnnualHoldingTax(offPrice, offPrice * 3, 3, params.ownerAge, params.holdingYears, params);
-    const mort = calculateMortgagePayment(params.mortgagePrincipal, params.baseRate + 1.5, params.mortgageYears);
-    const hsi1 = calculateHSI(t1.totalAnnual, mort, 0, params.annualIncome).hsi;
-    const hsi3 = calculateHSI(t3.totalAnnual, mort, Math.round(price * (params.conversionRate / 100)), params.annualIncome).hsi;
-    return {
-      price,
-      hsi1,
-      hsi3,
-      tax1: t1.totalAnnual,
-      tax3: t3.totalAnnual
-    };
-  });
+  const stressPoints = useMemo(() => {
+    return [100000, 150000, 250000, 350000, 500000].map(price => {
+      const offPrice = price * 0.69;
+      const t1 = calculateAnnualHoldingTax(offPrice, offPrice, 1, params.ownerAge, params.holdingYears, params);
+      const t3 = calculateAnnualHoldingTax(offPrice, offPrice * 3, 3, params.ownerAge, params.holdingYears, params);
+      const mort = calculateMortgagePayment(params.mortgagePrincipal, params.baseRate + 1.5, params.mortgageYears);
+      const rent3 = Math.round(price * 0.5 * (params.conversionRate / 100) * 2);
+      const hsi1 = calculateHSI(t1.totalAnnual, mort, 0, params.annualIncome).hsi;
+      const hsi3 = calculateHSI(t3.totalAnnual, mort, rent3, params.annualIncome).hsi;
+      return {
+        price,
+        hsi1,
+        hsi3,
+        tax1: t1.totalAnnual,
+        tax3: t3.totalAnnual
+      };
+    });
+  }, [params]);
 
   const transactionTax = useMemo(() => {
     const acq1 = calculateAcquisitionTax(params.propertyPrice, 1, false, 84);
@@ -161,11 +193,15 @@ export default function TaxComparisonTab() {
     const acq2Reg = calculateAcquisitionTax(params.propertyPrice, 2, true, 84);
     const acq3Reg = calculateAcquisitionTax(params.propertyPrice, 3, true, 84);
 
-    const cgt1 = calculateCapitalGainsTax(params.propertyPrice, acquisitionPriceInput, 1, params.holdingYears, params.residenceYears);
-    const cgt3 = calculateCapitalGainsTax(params.propertyPrice, acquisitionPriceInput, 3, params.holdingYears, 0);
+    const cgtOptions = {
+      isRegulated: activeDistrict.isRegulated,
+      multiHomeSurcharge: params.multiHomeSurcharge
+    };
+    const cgt1 = calculateCapitalGainsTax(params.propertyPrice, acquisitionPriceInput, 1, params.holdingYears, params.residenceYears, cgtOptions);
+    const cgt3 = calculateCapitalGainsTax(params.propertyPrice, acquisitionPriceInput, 3, params.holdingYears, 0, cgtOptions);
 
     return { acq1, acq2NonReg, acq2Reg, acq3Reg, cgt1, cgt3 };
-  }, [params.propertyPrice, params.holdingYears, params.residenceYears, acquisitionPriceInput]);
+  }, [params.propertyPrice, params.holdingYears, params.residenceYears, params.multiHomeSurcharge, acquisitionPriceInput, activeDistrict.isRegulated]);
 
   return (
     <div className="p-6 space-y-8 text-gray-200 max-w-7xl mx-auto">
@@ -173,10 +209,10 @@ export default function TaxComparisonTab() {
       <div>
         <h2 className="text-2xl font-bold text-gray-100 flex items-center gap-2">
           <TrendingUp className="text-blue-400" />
-          1주택 vs 다주택 보유세 & 현금흐름 스트레스 분석
+          1주택 vs 다주택 보유세 &amp; 현금흐름 스트레스 분석
         </h2>
         <p className="text-sm text-gray-400 mt-1">
-          공시가격 현실화율 69% 기준, 종부세·재산세 누진공제 및 대출 원리금을 결합하여 가구 소득 대비 연간 보유 한계선(HSI)을 계산합니다.
+          2026년 1주택 재산세 특례(43~45%), 종부세 중복과세 공제(종부세법 제9조 제3항) 및 대출 원리금을 반영하여 가구 소득 대비 보유 한계선(HSI)과 임계 금리를 진단합니다.
         </p>
       </div>
 
@@ -185,18 +221,29 @@ export default function TaxComparisonTab() {
         {comparisonData.map(d => {
           const color = getHsiColor(d.hsiResult.hsi);
           const isDanger = d.hsiResult.hsi >= 0.7;
+          const isMyHomeType = (d.homes === 3 ? params.numberOfHomes >= 3 : params.numberOfHomes === d.homes);
           const taxDiff = d.holdingTax.totalAnnual - d.baseHoldingTax.totalAnnual;
-          const netCost = Math.max(0, d.hsiResult.totalAnnualCost - d.hsiResult.annualRentalIncome);
-          const baseNetCost = Math.max(0, d.baseHsiResult.totalAnnualCost - d.baseHsiResult.annualRentalIncome);
+          const netCost = d.hsiResult.netAnnualCost;
+          const baseNetCost = d.baseHsiResult.netAnnualCost;
           const netDiff = netCost - baseNetCost;
+          const monthlyDiscretionary = Math.round(d.hsiResult.discretionaryCashflow / 12);
 
           return (
             <div
               key={d.id}
-              className={`bg-gray-900 rounded-xl p-6 border transition-all ${
-                isDanger ? 'border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.15)]' : 'border-gray-800'
+              className={`bg-gray-900 rounded-xl p-6 border transition-all relative ${
+                isMyHomeType
+                  ? 'border-blue-500 ring-1 ring-blue-500/40 shadow-[0_0_20px_rgba(59,130,246,0.12)]'
+                  : isDanger
+                  ? 'border-red-500/50 shadow-[0_0_15px_rgba(239,68,68,0.12)]'
+                  : 'border-gray-800'
               }`}
             >
+              {isMyHomeType && (
+                <span className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-600 text-white shadow">
+                  내 보유 유형
+                </span>
+              )}
               <div className="flex justify-between items-start mb-3">
                 <div>
                   <h3 className="text-lg font-bold text-gray-100">{d.label}</h3>
@@ -217,20 +264,20 @@ export default function TaxComparisonTab() {
                 </div>
                 <div className="flex justify-between border-b border-gray-800 pb-1.5">
                   <span className="text-gray-400">연간 재산세</span>
-                  <span className="font-semibold text-blue-400">{formatManWon(d.holdingTax.propertyTax.totalPropertyTax * d.homes)}</span>
+                  <span className="font-semibold text-blue-400">{formatManWon(d.hsiResult.annualPropertyTax)}</span>
                 </div>
                 <div className="flex justify-between border-b border-gray-800 pb-1.5">
                   <span className="text-gray-400">연간 종합부동산세</span>
-                  <span className="font-semibold text-orange-400">{formatManWon(d.holdingTax.comprehensiveTax.totalComprehensiveTax)}</span>
+                  <span className="font-semibold text-orange-400">{formatManWon(d.hsiResult.annualComprehensiveTax)}</span>
                 </div>
                 <div className="flex justify-between border-b border-gray-800 pb-1.5 bg-gray-800/40 px-2 py-1 rounded">
                   <span className="text-gray-300 font-bold">총 보유세 합계</span>
                   <div className="text-right">
                     <span className="font-bold text-gray-100">{formatManWon(d.holdingTax.totalAnnual)}</span>
-                    {taxDiff !== 0 && (
+                    {Math.round(taxDiff) !== 0 && (
                       <div className={`text-[11px] font-bold flex items-center justify-end gap-0.5 ${taxDiff > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
                         {taxDiff > 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
-                        현행대비 {taxDiff > 0 ? `+${formatManWon(taxDiff)}` : `-${formatManWon(Math.abs(taxDiff))}`}
+                        현행대비 {taxDiff > 0 ? `+${formatManWon(taxDiff)}` : formatManWon(taxDiff)}
                       </div>
                     )}
                   </div>
@@ -241,7 +288,7 @@ export default function TaxComparisonTab() {
                 </div>
                 {d.homes > 1 && (
                   <div className="flex justify-between border-b border-gray-800 pb-1.5">
-                    <span className="text-gray-400">임대 수익 (월세)</span>
+                    <span className="text-gray-400">임대 수익 (월세 {d.homes - 1}채)</span>
                     <span className="font-semibold text-emerald-400">+{formatManWon(d.rentalIncome)}</span>
                   </div>
                 )}
@@ -249,18 +296,40 @@ export default function TaxComparisonTab() {
                   <span className="text-gray-200 font-bold">순 연간 지출 (Net Cost)</span>
                   <div className="text-right">
                     <span className="font-bold text-base text-red-400">{formatManWon(netCost)}</span>
-                    {netDiff !== 0 && (
+                    {Math.round(netDiff) !== 0 && (
                       <div className={`text-[11px] font-bold flex items-center justify-end gap-0.5 ${netDiff > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
                         {netDiff > 0 ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
-                        현행대비 {netDiff > 0 ? `+${formatManWon(netDiff)}` : `-${formatManWon(Math.abs(netDiff))}`}
+                        현행대비 {netDiff > 0 ? `+${formatManWon(netDiff)}` : formatManWon(netDiff)}
                       </div>
                     )}
                   </div>
                 </div>
               </div>
 
+              {/* 월 가처분 잉여 현금흐름 & 임계 기준금리 */}
+              <div className="bg-gray-800/50 rounded-lg p-2.5 text-[11px] space-y-1.5 border border-gray-800 mb-3">
+                <div className="flex justify-between">
+                  <span className="text-gray-400">생계비 제외 월 잉여현금</span>
+                  <span className={`font-bold ${monthlyDiscretionary < 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                    {monthlyDiscretionary >= 0 ? `+${formatManWon(monthlyDiscretionary)}/월` : `${formatManWon(monthlyDiscretionary)}/월 (적자)`}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-gray-400 flex items-center gap-1">
+                    <Gauge size={11} className="text-amber-400" /> 위험선(HSI 70%) 임계금리
+                  </span>
+                  <span className="font-bold text-amber-300">
+                    {d.criticalRate70 === null
+                      ? '15%↑ 안전'
+                      : d.criticalRate70 === 0
+                      ? '이미 초과'
+                      : `기준금리 ${d.criticalRate70.toFixed(2)}%`}
+                  </span>
+                </div>
+              </div>
+
               <div
-                className="mt-4 p-3 rounded-lg flex items-center justify-between text-xs font-semibold"
+                className="p-3 rounded-lg flex items-center justify-between text-xs font-semibold"
                 style={{ backgroundColor: `${color}15`, color }}
               >
                 <span>보유 스트레스 진단</span>
@@ -271,13 +340,12 @@ export default function TaxComparisonTab() {
         })}
       </div>
 
-      {/* [안 1] 2개 분리형 차트 듀얼 뷰: 차트 A (보유세) & 차트 B (순현금흐름) */}
+      {/* 2개 분리형 차트 듀얼 뷰: 차트 A (보유세) & 차트 B (순현금흐름) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        
-        {/* ===================== [차트 A] 연간 보유세 비교 (재산세 + 종부세) ===================== */}
+        {/* ===================== [차트 A] 연간 보유세 비교 ===================== */}
         <div className="bg-gray-900 p-6 rounded-xl border border-gray-800 flex flex-col justify-between space-y-4">
           <div>
-            <div className="flex justify-between items-start">
+            <div className="flex justify-between items-start gap-2">
               <div>
                 <h3 className="text-base font-bold text-gray-100 flex items-center gap-2">
                   <Landmark size={18} className="text-orange-400" />
@@ -287,16 +355,14 @@ export default function TaxComparisonTab() {
                   각 주택별 <strong className="text-gray-200">[현재 시나리오]</strong> vs <strong className="text-gray-400">[2026 현행]</strong> 누적 막대 비교
                 </p>
               </div>
-              <div className="flex items-center gap-1.5 text-xs">
-                <button
-                  onClick={() => setTaxYMax(taxYMax === 0 ? 5000 : 0)}
-                  className={`px-2.5 py-1 rounded border transition-colors ${
-                    taxYMax > 0 ? 'bg-blue-600/30 border-blue-500 text-blue-300' : 'bg-gray-800 border-gray-700 text-gray-400'
-                  }`}
-                >
-                  {taxYMax > 0 ? `Y축 고정: ${formatManWonCompact(taxYMax)}` : 'Y축: 자동 스케일'}
-                </button>
-              </div>
+              <button
+                onClick={() => setTaxYMax(taxYMax === 0 ? 5000 : 0)}
+                className={`px-2.5 py-1 rounded border text-xs transition-colors shrink-0 ${
+                  taxYMax > 0 ? 'bg-blue-600/30 border-blue-500 text-blue-300' : 'bg-gray-800 border-gray-700 text-gray-400'
+                }`}
+              >
+                {taxYMax > 0 ? `Y축 고정: ${formatManWonCompact(taxYMax)}` : 'Y축: 자동'}
+              </button>
             </div>
 
             {taxYMax > 0 && (
@@ -358,7 +424,7 @@ export default function TaxComparisonTab() {
                             <div className="flex justify-between gap-4 pt-1 font-bold">
                               <span>변동 격차</span>
                               <span className={data.diff > 0 ? 'text-red-400' : data.diff < 0 ? 'text-emerald-400' : 'text-gray-300'}>
-                                {data.diff > 0 ? `+${formatManWon(data.diff)} 증가` : data.diff < 0 ? `-${formatManWon(Math.abs(data.diff))} 감소` : '동일'}
+                                {data.diff > 0 ? `+${formatManWon(data.diff)} 증가` : data.diff < 0 ? `${formatManWon(data.diff)} 감소` : '동일'}
                               </span>
                             </div>
                           </div>
@@ -369,46 +435,41 @@ export default function TaxComparisonTab() {
                   }}
                 />
                 <Legend wrapperStyle={{ color: '#d1d5db', fontSize: '11px' }} />
-                {/* 현재 시나리오 누적 기둥 (왼쪽) */}
-                <Bar dataKey="현재 재산세" stackId="current" fill="#3b82f6" name="현재 재산세" radius={[0, 0, 0, 0]} />
+                <Bar dataKey="현재 재산세" stackId="current" fill="#3b82f6" name="현재 재산세" />
                 <Bar dataKey="현재 종부세" stackId="current" fill="#f97316" name="현재 종부세" radius={[4, 4, 0, 0]} />
-                
-                {/* 2026 현행 기준 누적 기둥 (오른쪽 비교용) */}
-                <Bar dataKey="현행 재산세" stackId="baseline" fill="#64748b" name="2026 현행 재산세" radius={[0, 0, 0, 0]} opacity={0.6} />
+                <Bar dataKey="현행 재산세" stackId="baseline" fill="#64748b" name="2026 현행 재산세" opacity={0.6} />
                 <Bar dataKey="현행 종부세" stackId="baseline" fill="#c2410c" name="2026 현행 종부세" radius={[4, 4, 0, 0]} opacity={0.5} />
               </BarChart>
             </ResponsiveContainer>
           </div>
 
           <div className="p-2.5 bg-gray-800/40 rounded-lg text-[11px] text-gray-400 flex items-center justify-between border border-gray-800">
-            <span>💡 <strong>진한 막대</strong>: 현재 시나리오 | <strong>연한/슬레이트 막대</strong>: 2026 현행 기준</span>
-            <span className="text-orange-400 font-semibold">높이 차이 = 세금 증가분</span>
+            <span>💡 <strong>진한 막대</strong>: 현재 시나리오 | <strong>연한 막대</strong>: 2026 현행 기준</span>
+            <span className="text-orange-400 font-semibold">높이 차이 = 세금 변동분</span>
           </div>
         </div>
 
         {/* ===================== [차트 B] 연간 금융비용 & 순보유비용 ===================== */}
         <div className="bg-gray-900 p-6 rounded-xl border border-gray-800 flex flex-col justify-between space-y-4">
           <div>
-            <div className="flex justify-between items-start">
+            <div className="flex justify-between items-start gap-2">
               <div>
                 <h3 className="text-base font-bold text-gray-100 flex items-center gap-2">
                   <Wallet size={18} className="text-red-400" />
-                  차트 B. 연간 순보유비용 & 대출원리금 비교
+                  차트 B. 연간 순보유비용 &amp; 대출원리금 비교
                 </h3>
                 <p className="text-xs text-gray-400 mt-1">
-                  세금 + 대출이자 - 임대수입이 반영된 실제 가계 순부담액(Net Cost) 비교
+                  세금 + 대출원리금 - 임대수입이 반영된 실제 가계 순부담액(Net Cost) 비교
                 </p>
               </div>
-              <div className="flex items-center gap-1.5 text-xs">
-                <button
-                  onClick={() => setCostYMax(costYMax === 0 ? 10000 : 0)}
-                  className={`px-2.5 py-1 rounded border transition-colors ${
-                    costYMax > 0 ? 'bg-purple-600/30 border-purple-500 text-purple-300' : 'bg-gray-800 border-gray-700 text-gray-400'
-                  }`}
-                >
-                  {costYMax > 0 ? `Y축 고정: ${formatManWonCompact(costYMax)}` : 'Y축: 자동 스케일'}
-                </button>
-              </div>
+              <button
+                onClick={() => setCostYMax(costYMax === 0 ? 10000 : 0)}
+                className={`px-2.5 py-1 rounded border text-xs transition-colors shrink-0 ${
+                  costYMax > 0 ? 'bg-purple-600/30 border-purple-500 text-purple-300' : 'bg-gray-800 border-gray-700 text-gray-400'
+                }`}
+              >
+                {costYMax > 0 ? `Y축 고정: ${formatManWonCompact(costYMax)}` : 'Y축: 자동'}
+              </button>
             </div>
 
             {costYMax > 0 && (
@@ -465,7 +526,7 @@ export default function TaxComparisonTab() {
                           <div className="pt-1.5 border-t border-gray-800 flex justify-between gap-4 font-bold">
                             <span>순부담 변동</span>
                             <span className={data.diff > 0 ? 'text-red-400' : data.diff < 0 ? 'text-emerald-400' : 'text-gray-300'}>
-                              {data.diff > 0 ? `+${formatManWon(data.diff)} 부담 가중` : data.diff < 0 ? `-${formatManWon(Math.abs(data.diff))} 완화` : '동일'}
+                              {data.diff > 0 ? `+${formatManWon(data.diff)} 가중` : data.diff < 0 ? `${formatManWon(data.diff)} 완화` : '동일'}
                             </span>
                           </div>
                         </div>
@@ -488,7 +549,6 @@ export default function TaxComparisonTab() {
             <span className="text-red-400 font-semibold">빨간 막대 = 최종 순지출액</span>
           </div>
         </div>
-
       </div>
 
       {/* 거래세(취득세 & 양도소득세) 모의 진단 카드 */}
@@ -500,7 +560,7 @@ export default function TaxComparisonTab() {
               거래세 모의 계산 (취득세 &amp; 양도소득세 정밀 진단)
             </h3>
             <p className="text-xs text-gray-400 mt-0.5">
-              현재 매매가({formatManWon(params.propertyPrice)}) 기준, 보유 주택수별 취득세 및 장기보유특별공제(최대 80%) 반영 양도소득세를 비교합니다.
+              현재 매매가({formatManWon(params.propertyPrice)}) · {activeDistrict.name}({activeDistrict.isRegulated ? '조정대상지역' : '비조정지역'}) 기준 지방세법 제151조 취득세 및 양도소득세를 계산합니다.
             </p>
           </div>
           <button
@@ -512,11 +572,11 @@ export default function TaxComparisonTab() {
         </div>
 
         {showTransactionTax && (
-          <div className="space-y-5 animate-in fade-in">
+          <div className="space-y-5">
             {/* 1. 취득세 비교 카드 */}
             <div>
               <h4 className="text-xs font-bold text-gray-300 uppercase tracking-wider mb-2">
-                1. 신규 매수 시 취득세 비교 (전용 84㎡ 기준)
+                1. 신규 매수 시 취득세 비교 (전용 84㎡, 지방교육세·농특세 정확 반영)
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div className="p-3 bg-gray-800/60 rounded-lg border border-gray-700">
@@ -528,7 +588,7 @@ export default function TaxComparisonTab() {
                     {formatManWon(transactionTax.acq1.totalAcquisitionTax)}
                   </div>
                   <div className="text-[10px] text-gray-400 mt-1">
-                    본세 {formatManWon(transactionTax.acq1.baseTax)} + 지방교육세 등
+                    본세 {formatManWon(transactionTax.acq1.baseTax)} + 지방교육세 {formatManWon(transactionTax.acq1.localEducationTax)}
                   </div>
                 </div>
 
@@ -541,20 +601,20 @@ export default function TaxComparisonTab() {
                     {formatManWon(transactionTax.acq2Reg.totalAcquisitionTax)}
                   </div>
                   <div className="text-[10px] text-gray-400 mt-1">
-                    비조정지역 시: {formatManWon(transactionTax.acq2NonReg.totalAcquisitionTax)}
+                    비조정지역 시: {formatManWon(transactionTax.acq2NonReg.totalAcquisitionTax)} (지방교육세 0.4%·농특세 0.6%)
                   </div>
                 </div>
 
                 <div className="p-3 bg-gray-800/60 rounded-lg border border-gray-700">
                   <div className="flex justify-between text-gray-400">
-                    <span>3주택 이상 취득</span>
+                    <span>3주택 이상 취득 (조정)</span>
                     <span className="text-red-400 font-bold">12.0% 중과</span>
                   </div>
                   <div className="text-base font-extrabold text-red-400 mt-1">
                     {formatManWon(transactionTax.acq3Reg.totalAcquisitionTax)}
                   </div>
                   <div className="text-[10px] text-gray-400 mt-1">
-                    다주택자 취득 규제 최고 세율 적용
+                    본세 {formatManWon(transactionTax.acq3Reg.baseTax)} + 교육세/농특세 {formatManWon(transactionTax.acq3Reg.localEducationTax + transactionTax.acq3Reg.ruralSpecialTax)}
                   </div>
                 </div>
               </div>
@@ -564,18 +624,33 @@ export default function TaxComparisonTab() {
             <div>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
                 <h4 className="text-xs font-bold text-gray-300 uppercase tracking-wider">
-                  2. 현재 매각 시 양도소득세 비교
+                  2. 현재 매각 시 양도소득세 비교 ({activeDistrict.isRegulated ? '조정지역 실거주 2년 요건 적용' : '비조정지역 기준'})
                 </h4>
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="text-gray-400">과거 취득가액 가정:</span>
+                  <span className="text-gray-400">과거 취득가액:</span>
                   <input
                     type="number"
+                    min="0"
                     value={acquisitionPriceInput}
-                    onChange={(e) => setAcquisitionPriceInput(Number(e.target.value))}
+                    onChange={(e) => {
+                      setAcqPriceManual(true);
+                      setAcquisitionPriceInput(Math.max(0, Number(e.target.value) || 0));
+                    }}
                     step={5000}
                     className="bg-gray-800 border border-gray-700 rounded px-2 py-0.5 text-right text-gray-100 w-28 text-xs font-bold"
                   />
                   <span className="text-gray-400">만원</span>
+                  {acqPriceManual && (
+                    <button
+                      onClick={() => {
+                        setAcqPriceManual(false);
+                        setAcquisitionPriceInput(Math.round(params.propertyPrice * 0.65));
+                      }}
+                      className="text-[10px] px-2 py-0.5 bg-gray-800 hover:bg-gray-700 text-blue-400 rounded border border-gray-700"
+                    >
+                      65% 자동
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -585,16 +660,18 @@ export default function TaxComparisonTab() {
                   <div className="flex justify-between items-center">
                     <span className="font-bold text-emerald-400">1세대 1주택자 (실거주 비과세/장특공)</span>
                     <span className="text-[10px] bg-emerald-950/80 text-emerald-400 px-2 py-0.5 rounded border border-emerald-800/40 font-semibold">
-                      12억 비과세 적용
+                      {(!activeDistrict.isRegulated || params.residenceYears >= 2) && params.holdingYears >= 2
+                        ? '12억 비과세 충족'
+                        : '비과세 요건 미충족'}
                     </span>
                   </div>
                   <div className="space-y-1 text-gray-300">
                     <div className="flex justify-between">
-                      <span className="text-gray-400">총 양도차익:</span>
+                      <span className="text-gray-400">총 양도차익 (필요경비 2% 차감):</span>
                       <span>{formatManWon(transactionTax.cgt1.gain)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-gray-400">12억 초과 과세대상 차익:</span>
+                      <span className="text-gray-400">과세대상 차익:</span>
                       <span>{formatManWon(transactionTax.cgt1.taxableGain)}</span>
                     </div>
                     <div className="flex justify-between">
@@ -611,14 +688,14 @@ export default function TaxComparisonTab() {
                 {/* 다주택자 */}
                 <div className="p-4 bg-gray-800/60 rounded-lg border border-gray-700 space-y-2">
                   <div className="flex justify-between items-center">
-                    <span className="font-bold text-red-400">다주택자 (일반/중과 대상)</span>
+                    <span className="font-bold text-red-400">3주택 이상 다주택자</span>
                     <span className="text-[10px] bg-red-950/80 text-red-400 px-2 py-0.5 rounded border border-red-800/40 font-semibold">
-                      비과세 없음 (전액 과세)
+                      {transactionTax.cgt3.surchargeApplied ? '+30%p 중과 (장특공 배제)' : '일반과세 (중과 유예)'}
                     </span>
                   </div>
                   <div className="space-y-1 text-gray-300">
                     <div className="flex justify-between">
-                      <span className="text-gray-400">총 양도차익:</span>
+                      <span className="text-gray-400">총 양도차익 (필요경비 2% 차감):</span>
                       <span>{formatManWon(transactionTax.cgt3.gain)}</span>
                     </div>
                     <div className="flex justify-between">
@@ -640,6 +717,8 @@ export default function TaxComparisonTab() {
           </div>
         )}
       </div>
+
+      {/* 주택 가격대별 HSI 스트레스 테이블 */}
       <div className="bg-gray-900 p-6 rounded-xl border border-gray-800">
         <h3 className="text-lg font-bold mb-1 text-gray-100">주택 매매가별 보유 한계선(HSI) 비교</h3>
         <p className="text-xs text-gray-400 mb-4">
@@ -661,10 +740,21 @@ export default function TaxComparisonTab() {
               {stressPoints.map((row, idx) => {
                 const color1 = getHsiColor(row.hsi1);
                 const color3 = getHsiColor(row.hsi3);
+                const isClosest = Math.abs(row.price - params.propertyPrice) <= 30000;
 
                 return (
-                  <tr key={idx} className="hover:bg-gray-800/40 transition-colors">
-                    <td className="px-6 py-4 font-bold text-gray-100">{formatManWon(row.price)}</td>
+                  <tr
+                    key={idx}
+                    className={`transition-colors ${isClosest ? 'bg-blue-950/30' : 'hover:bg-gray-800/40'}`}
+                  >
+                    <td className="px-6 py-4 font-bold text-gray-100 flex items-center gap-2">
+                      {formatManWon(row.price)}
+                      {isClosest && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-600/30 text-blue-300 border border-blue-500/40">
+                          근접
+                        </span>
+                      )}
+                    </td>
                     <td className="px-6 py-4">{formatManWon(row.tax1)}</td>
                     <td className="px-6 py-4">
                       <span className="px-2 py-0.5 rounded font-bold text-xs" style={{ backgroundColor: `${color1}20`, color: color1 }}>

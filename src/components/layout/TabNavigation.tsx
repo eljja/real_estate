@@ -1,5 +1,5 @@
 import React from 'react';
-import { useSimStore, TabId } from '../../store/useSimStore';
+import { useSimStore, type TabId } from '../../store/useSimStore';
 import { Calculator, Map, TrendingDown, AlertTriangle, FileText } from 'lucide-react';
 
 interface TabItem {
@@ -22,8 +22,8 @@ export default function TabNavigation() {
   ];
 
   return (
-    <nav className="bg-gray-900/90 border-b border-gray-800 px-4">
-      <div className="max-w-7xl mx-auto flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar py-2">
+    <nav className="bg-gray-900/90 border-b border-gray-800 px-4 print:hidden" aria-label="분석 탭 네비게이션">
+      <div className="max-w-7xl mx-auto flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar py-2" role="tablist">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -31,6 +31,8 @@ export default function TabNavigation() {
           return (
             <button
               key={tab.id}
+              role="tab"
+              aria-selected={isActive}
               onClick={() => setActiveTab(tab.id)}
               className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
                 isActive
@@ -43,7 +45,7 @@ export default function TabNavigation() {
               <span className="md:hidden">{tab.shortLabel}</span>
               {tab.badge && (
                 <span
-                  className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${
                     isActive ? 'bg-blue-500 text-white' : 'bg-gray-800 text-gray-400'
                   }`}
                 >

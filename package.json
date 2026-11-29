@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import ./tests/ts-loader.mjs --test tests/engines.test.ts",
     "build": "vite build",
     "preview": "vite preview"
   },

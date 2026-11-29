@@ -1,7 +1,6 @@
 import React from 'react';
 import { useSimStore } from '../../store/useSimStore';
-import { formatPercent } from '../../utils/formatters';
-import { TrendingDown, Landmark, ShieldCheck, KeyRound, HelpCircle } from 'lucide-react';
+import { TrendingDown, Landmark, ShieldCheck, KeyRound } from 'lucide-react';
 
 const MacroSliderPanel: React.FC = () => {
   const { params, setParams } = useSimStore();
