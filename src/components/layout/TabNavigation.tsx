@@ -1,12 +1,12 @@
 import React from 'react';
 import { useSimStore, type TabId } from '../../store/useSimStore';
-import { Calculator, Map, TrendingDown, AlertTriangle, FileText } from 'lucide-react';
+import { Calculator, Map, TrendingDown, AlertTriangle, FileText, type LucideIcon } from 'lucide-react';
 
 interface TabItem {
   id: TabId;
   label: string;
   shortLabel: string;
-  icon: React.ComponentType<{ size?: number; className?: string }>;
+  icon: LucideIcon;
   badge?: string;
 }
 
